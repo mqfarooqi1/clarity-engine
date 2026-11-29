@@ -92,9 +92,9 @@ What that says:
 - **The confidence gate does not reliably help.** It beats plain correction in
   half the runs or fewer — between 8 and 15 of the 30, depending on the
   machine — and swings by seven or eight points. The reason is in the figure
-  below: roughly a hundred rows (68 to 116, depending on the machine) sit within
-  0.005 of its 0.6 cut-off — 9 of 15 neighbours agreeing is exactly 0.6 — so
-  rounding decides whether they are kept. An earlier version of this README
+  below: roughly a hundred rows (68 to 126 on the machines tested so far) sit
+  within 0.005 of its 0.6 cut-off — 9 of 15 neighbours agreeing is exactly 0.6 —
+  so rounding decides whether they are kept. An earlier version of this README
   reported the gate as the best result (about 93%), from a run that landed near
   the top of that range.
 - Logistic regression on these embeddings is already fairly noise-robust, so the

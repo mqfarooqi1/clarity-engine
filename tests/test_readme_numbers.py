@@ -4,8 +4,8 @@ Results that depend on k-NN ties are checked as the README states them - a
 median within a point or two, "30 of 30", "half the runs or fewer" - because
 the last bits of the embeddings differ between processors (ONNX Runtime picks
 different kernels on different CPUs), and those bits decide ties. CI showed it:
-the count of rows on the gate's cut-off was 116 on one machine and 68 on
-another. Results that don't depend on ties are checked tightly.
+the count of rows on the gate's cut-off has run from 68 on one machine to
+126 on another. Results that don't depend on ties are checked tightly.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def test_cleaning_wins_every_time_and_the_gate_does_not(stab: dict) -> None:
 
 
 def test_many_rows_sit_on_the_gate() -> None:
-    # "Roughly a hundred": 68 to 116 on the machines CI has run on.
+    # "Roughly a hundred": 68 to 126 on the machines CI has run on so far.
     r = ce.run()
     assert 50 <= int((np.abs(r["confidence"] - 0.6) < 0.005).sum()) <= 160
 
