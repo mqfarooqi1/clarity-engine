@@ -111,7 +111,9 @@
       </tbody>
     </table>
   </div>
-  <h3>And what a classifier trained on them scores on clean test data</h3>
+  <h3>Classifier accuracy after cleaning the full dataset</h3>
+  <p>The original split can place the same text on both sides, and noisy test
+    labels can influence the cleaner.</p>
   <div class="table-scroll">
     <table class="num">
       <thead><tr><th>Trained on</th><th>Median</th><th>Range over 30 runs</th></tr></thead>
@@ -138,6 +140,11 @@
       gate at 0.6, and the tallest bar starts right at it, which is the problem the next section
       explains.</figcaption>
   </figure>
+  <h3>Classifier accuracy on unseen message strings</h3>
+  <p>One Windows run kept identical strings together and cleaned only the training
+    labels. On the same 232 test rows, accuracy was 78.0% with raw labels, 84.1%
+    with corrected labels, and 85.3% after the confidence gate. Variants of a
+    synthetic message template can still appear in both folds.</p>
 </section>
 
 <section id="gate">
@@ -206,6 +213,7 @@
   <h2>Run it yourself</h2>
   <pre><code>pip install -r requirements.txt
 python clarity_engine.py               # cleaning and training; writes the figures
+python clarity_engine.py --grouped-holdout  # evaluate on unseen message strings
 python clarity_engine.py --stability   # the medians and ranges above
 python distill_demo.py                 # teacher and student
 python conformal_demo.py               # conformal prediction sets</code></pre>
