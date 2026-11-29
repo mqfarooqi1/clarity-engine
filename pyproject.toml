@@ -1,0 +1,14 @@
+# Tool settings only: this repo is a set of scripts, not an installable package.
+# Dependencies are in requirements.txt.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["model: uses the real embedding model (downloads about 90 MB once)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

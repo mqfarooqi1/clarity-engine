@@ -1,6 +1,7 @@
-numpy
-scikit-learn
-matplotlib
-sentence-transformers
-anthropic
-pydantic
+numpy>=1.26,<3
+scikit-learn>=1.4,<2
+matplotlib>=3.8,<4
+fastembed>=0.9.1,<1
+# only llm_denoise.py needs these two
+anthropic>=2.14,<3
+pydantic>=2.7,<3

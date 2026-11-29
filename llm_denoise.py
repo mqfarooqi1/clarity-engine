@@ -12,28 +12,41 @@ that make it usable:
 
   * Structured output — the label is constrained to the known classes or
     "uncertain", so you always get a valid value and never parse free text.
-  * Adaptive thinking — lets the model spend more reasoning on hard rows.
+  * Adaptive thinking — lets the model spend more reasoning on hard rows. The
+    token limit is 16000 because thinking counts against it: an earlier limit
+    of 2000 could be used up by reasoning before the label was written.
   * Neighbour context — grounds the decision in your data, not the model's priors.
-  * Prompt caching — the taxonomy/instructions are identical every call, so that
-    prefix is cached on repeat requests.
   * Abstention — low-confidence rows return "uncertain" and route to a human.
+  * Failure is loud — a refusal or a cut-off answer raises DenoiseError rather
+    than quietly returning no label.
 
-For large jobs you'd run this through the Batches API rather than a loop.
+No prompt caching: the taxonomy and instructions are a few hundred tokens,
+below the minimum the API will cache, so a cache breakpoint would do nothing.
+With a much longer prompt (many labelled examples, say) it would pay off.
 
-    pip install anthropic pydantic
+For large jobs you'd run this through the Batches API (about half the price,
+asynchronous) rather than a loop.
+
+    pip install -r requirements.txt
     set ANTHROPIC_API_KEY=...        (PowerShell:  $env:ANTHROPIC_API_KEY="...")
     python llm_denoise.py
 """
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+import os
+import sys
+from pathlib import Path
+from typing import Any, Literal
 
-import anthropic
 from pydantic import BaseModel, Field
 
-
-MODEL = "claude-opus-4-8"
+MODEL = "claude-opus-5-5"
+EFFORT = "medium"
+MAX_TOKENS = 16000
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+_FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5",
+                    "claude-opus-5", "claude-sonnet-5-5"}
 
 # The label taxonomy WITH definitions. Giving the model crisp definitions is
 # what turns a guess into a grounded decision.
@@ -65,12 +78,13 @@ class LabelDecision(BaseModel):
     )
 
 
-# Stable system prefix: taxonomy + instructions. Identical on every call, so we
-# mark it with cache_control and the API serves it from cache after the first
-# request (huge saving when adjudicating thousands of messages).
-def _system_blocks() -> list[dict]:
+class DenoiseError(RuntimeError):
+    """The model declined, or stopped before giving a label."""
+
+
+def system_prompt() -> str:
     taxonomy = "\n".join(f"  - {name}: {desc}" for name, desc in INTENTS.items())
-    text = (
+    return (
         "You are an expert data-labeller cleaning a noisy customer-support "
         "dataset. Classify each message into exactly one intent. The intents "
         "and their definitions are:\n\n"
@@ -86,10 +100,9 @@ def _system_blocks() -> list[dict]:
         "better than a confident wrong label.\n"
         "  - Always return calibrated confidence: high only when you are sure."
     )
-    return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
 
 
-def _user_text(message: str, neighbours: Optional[list[tuple[str, str]]]) -> str:
+def _user_text(message: str, neighbours: list[tuple[str, str]] | None) -> str:
     parts = [f'MESSAGE TO LABEL:\n"{message}"']
     if neighbours:
         ctx = "\n".join(f'  - [{lab}] "{txt}"' for txt, lab in neighbours)
@@ -98,33 +111,63 @@ def _user_text(message: str, neighbours: Optional[list[tuple[str, str]]]) -> str
     return "\n".join(parts)
 
 
+def have_credentials() -> bool:
+    """Whether the Anthropic SDK will find a credential, including the profile
+    that `ant auth login` stores, which needs no environment variable."""
+    if any(os.environ.get(v) for v in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                                       "ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID")):
+        return True
+    if os.environ.get("ANTHROPIC_CONFIG_DIR"):
+        base = Path(os.environ["ANTHROPIC_CONFIG_DIR"])
+    elif sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Anthropic"
+    else:
+        base = Path.home() / ".config" / "anthropic"
+    creds = base / "credentials"
+    return creds.is_dir() and any(creds.glob("*.json"))
+
+
 def adjudicate(
     message: str,
-    neighbours: Optional[list[tuple[str, str]]] = None,
-    client: Optional[anthropic.Anthropic] = None,
+    neighbours: list[tuple[str, str]] | None = None,
+    client: Any = None,
+    model: str = MODEL,
 ) -> LabelDecision:
     """Ask Claude to label one ambiguous message, grounded in its neighbours.
 
     `neighbours` is a list of (text, noisy_label) tuples from the semantic
     consensus step. Returns a validated LabelDecision (label may be 'uncertain').
     """
-    client = client or anthropic.Anthropic()
+    import anthropic
 
-    response = client.messages.parse(
-        model=MODEL,
-        max_tokens=2000,
-        thinking={"type": "adaptive"},        # Opus 4.8: reason as much as needed
-        system=_system_blocks(),               # cached stable prefix
+    client = client or anthropic.Anthropic()
+    extra: dict[str, Any] = {}
+    if model in _FALLBACK_MODELS:
+        extra = {"betas": [FALLBACK_BETA], "fallbacks": "default"}
+    response = client.beta.messages.parse(
+        model=model,
+        max_tokens=MAX_TOKENS,
+        thinking={"type": "adaptive"},
+        output_config={"effort": EFFORT},
+        system=system_prompt(),
         messages=[{"role": "user", "content": _user_text(message, neighbours)}],
-        output_format=LabelDecision,           # guaranteed schema-valid result
+        output_format=LabelDecision,  # guaranteed schema-valid result
+        **extra,
     )
+    if response.stop_reason == "refusal":
+        raise DenoiseError("the model declined to label this message")
+    if response.stop_reason == "max_tokens":
+        raise DenoiseError("the model ran out of output tokens before giving a label")
+    if response.parsed_output is None:
+        raise DenoiseError("the response contained no label")
     return response.parsed_output
 
 
 def adjudicate_batch(
     items: list[dict],
     confidence_gate: float = 0.6,
-    client: Optional[anthropic.Anthropic] = None,
+    client: Any = None,
+    model: str = MODEL,
 ) -> list[dict]:
     """Adjudicate many messages. Each item: {"text": str, "neighbours": [...]}.
 
@@ -132,10 +175,12 @@ def adjudicate_batch(
     'accept' flag (False => abstained, route to a human). For very large jobs,
     swap this loop for the Batches API (50% cheaper, async) — see ADVANCED.md §6.
     """
+    import anthropic
+
     client = client or anthropic.Anthropic()
     out = []
     for it in items:
-        d = adjudicate(it["text"], it.get("neighbours"), client=client)
+        d = adjudicate(it["text"], it.get("neighbours"), client=client, model=model)
         out.append({
             **it,
             "label": d.label,
@@ -146,36 +191,38 @@ def adjudicate_batch(
     return out
 
 
+# A few genuinely ambiguous messages the cheap tiers would flag as low-confidence,
+# each paired with the noisy neighbours semantic consensus found nearby.
+RESIDUAL = [
+    {"text": "charged again after I left",
+     "neighbours": [("stop charging me I am leaving", "cancellation"),
+                    ("you overcharged me again", "billing"),
+                    ("I want to cancel my subscription", "cancellation")]},
+    {"text": "still not working",
+     "neighbours": [("the app keeps crashing", "technical"),
+                    ("where is my package", "shipping"),
+                    ("it says server error every time", "technical")]},
+    {"text": "thanks but the box was empty",
+     "neighbours": [("thank you so much this is great", "praise"),
+                    ("I got the wrong item in my box", "shipping"),
+                    ("my order has not arrived yet", "shipping")]},
+]
+
+
 # --------------------------------------------------------------------------
 def _demo() -> None:
-    import os
-
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("Set ANTHROPIC_API_KEY to run the live demo. Showing the plan only.\n")
-        print("This module would send these vague messages to Claude Opus 4.8,")
+    if not have_credentials():
+        print("No Anthropic credentials found (ANTHROPIC_API_KEY, or `ant auth login`).")
+        print("Showing the plan only.\n")
+        print(f"This module would send these vague messages to {MODEL},")
         print("each with its semantic neighbours as context, and return a")
-        print("schema-validated {label, confidence, reasoning} — abstaining when unsure.")
+        print("schema-validated {label, confidence, reasoning} — abstaining when unsure:\n")
+        for it in RESIDUAL:
+            print(f'   "{it["text"]}"')
         return
 
-    # A few genuinely ambiguous messages the cheap tiers would flag as low-confidence,
-    # each paired with the noisy neighbours semantic consensus found nearby.
-    residual = [
-        {"text": "charged again after I left",
-         "neighbours": [("stop charging me I am leaving", "cancellation"),
-                        ("you overcharged me again", "billing"),
-                        ("I want to cancel my subscription", "cancellation")]},
-        {"text": "still not working",
-         "neighbours": [("the app keeps crashing", "technical"),
-                        ("where is my package", "shipping"),
-                        ("it says server error every time", "technical")]},
-        {"text": "thanks but the box was empty",
-         "neighbours": [("thank you so much this is great", "praise"),
-                        ("I got the wrong item in my box", "shipping"),
-                        ("my order has not arrived yet", "shipping")]},
-    ]
-
-    print(f"Adjudicating {len(residual)} ambiguous messages with {MODEL}...\n")
-    results = adjudicate_batch(residual)
+    print(f"Adjudicating {len(RESIDUAL)} ambiguous messages with {MODEL}...\n")
+    results = adjudicate_batch(RESIDUAL)
     for r in results:
         flag = "ACCEPT" if r["accept"] else "ABSTAIN -> human"
         print(f'"{r["text"]}"')

@@ -6,11 +6,16 @@ every request, so you use it once, offline, to label a pool of data with soft
 probabilities, then train a small student to imitate it. The student is cheap to
 serve and usually close to the teacher in accuracy.
 
-The textbook claim is that soft labels (a full distribution) beat hard labels (an
-argmax) because they carry inter-class information. That showed up here, but only
-once the student was small enough to be capacity-limited; on the easy, separable
-version the two were a wash. So it's a real effect, just smaller and more
-situational than it's sometimes presented.
+That part holds up here: a 45-parameter student gets within a few points of a
+1,925-parameter teacher.
+
+The textbook claim is that soft labels (a full distribution) beat hard labels
+(an argmax) because they carry inter-class information. It does not hold up
+here. An earlier version of this script seemed to show it, by 0.4 points on one
+split - one test message - with the two students starting from different
+random weights. Compared fairly, each pair starting from the same weights, over
+30 different splits, the soft-label student is *worse* on average, and wins
+only a minority of the splits. The script prints that comparison.
 
 To keep this runnable with no API key, the "teacher" is a logistic regression on
 the full 384-d embeddings — a stand-in for the expensive model. The student is a
@@ -22,21 +27,25 @@ tiny linear softmax on 8-d compressed features.
 
 from __future__ import annotations
 
-import numpy as np
+from pathlib import Path
+
 import matplotlib.pyplot as plt
+import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score
 from sklearn.model_selection import train_test_split
-from sentence_transformers import SentenceTransformer
 
 # Reuse the same messy-dataset generator and intents as the main pipeline.
-from clarity_engine import build_dataset, INTENTS
+from clarity_engine import INTENTS, build_dataset
+from embeddings import embed
 
-rng = np.random.default_rng(11)
 BG, FG, GRID = "#0d1117", "#e6edf3", "#21262d"
 PALETTE = ["#f5c542", "#4cc9f0", "#52b788"]
 N_CLASSES = len(INTENTS)
+STUDENT_DIM = 8
+DISTILL_T = 4.0
+FIGURE = Path(__file__).resolve().parent / "visuals" / "4_distillation.png"
 
 
 # --------------------------------------------------------------------------
@@ -50,10 +59,15 @@ def softmax(z):
 
 
 class TinyStudent:
-    """Linear softmax head — trainable on soft OR hard targets via cross-entropy."""
+    """Linear softmax head — trainable on soft OR hard targets via cross-entropy.
 
-    def __init__(self, n_in, n_out):
-        self.W = rng.standard_normal((n_in, n_out)) * 0.01
+    `seed` fixes both the starting weights and the shuffling, so two students
+    built with the same seed differ only in what they are trained on.
+    """
+
+    def __init__(self, n_in, n_out, seed=11):
+        self.rng = np.random.default_rng(seed)
+        self.W = self.rng.standard_normal((n_in, n_out)) * 0.01
         self.b = np.zeros((1, n_out))
 
     @property
@@ -64,7 +78,7 @@ class TinyStudent:
         """target_dist: (N, C) probability rows (soft) or one-hot rows (hard)."""
         n = X.shape[0]
         for _ in range(epochs):
-            order = rng.permutation(n)
+            order = self.rng.permutation(n)
             for s in range(0, n, batch):
                 idx = order[s:s + batch]
                 xb, qb = X[idx], target_dist[idx]
@@ -85,84 +99,102 @@ def one_hot(labels, c):
     return m
 
 
-# --------------------------------------------------------------------------
-def main():
-    import os
-    os.makedirs("visuals", exist_ok=True)
-
-    print("Building dataset and embedding messages...")
-    texts, true_y, _obs_y, _flip = build_dataset()
-    model = SentenceTransformer("all-MiniLM-L6-v2")
-    X = model.encode(texts, convert_to_numpy=True, normalize_embeddings=True,
-                     show_progress_bar=True)
-
+def distill(X, y, split_seed=0, init_seed=11) -> dict:
+    """Teacher, then a hard-label and a soft-label student from the same start."""
     # A clean held-out test set nobody trains on.
-    tr, te = train_test_split(np.arange(len(texts)), test_size=0.25,
-                              random_state=0, stratify=true_y)
+    tr, te = train_test_split(np.arange(len(y)), test_size=0.25,
+                              random_state=split_seed, stratify=y)
 
-    # ---- TEACHER: big, accurate, expensive (full 384-d embeddings) ----------
-    # Stand-in for the frontier LLM. It labels the training pool with SOFT
-    # probabilities — that distribution is the knowledge we distil.
-    print("Training the TEACHER (big model on full 384-d embeddings)...")
-    teacher = LogisticRegression(max_iter=3000, C=6.0)
-    teacher.fit(X[tr], true_y[tr])
-    teacher_acc = accuracy_score(true_y[te], teacher.predict(X[te]))
+    # TEACHER: big, accurate, expensive (full 384-d embeddings). It labels the
+    # training pool with SOFT probabilities - the knowledge we distil.
+    teacher = LogisticRegression(max_iter=3000, C=6.0).fit(X[tr], y[tr])
 
-    # Temperature-soften the teacher's logits (Hinton distillation). A higher T
-    # spreads probability mass onto the runner-up classes, exposing the "dark
-    # knowledge" — which wrong answers the teacher considers plausible. That
-    # inter-class structure is exactly what a hard argmax label throws away.
-    DISTILL_T = 4.0
-    teacher_logits = teacher.decision_function(X[tr])        # (N, C) raw scores
-    soft_targets = softmax(teacher_logits / DISTILL_T)        # softened soft labels
-    hard_targets = one_hot(teacher.predict(X[tr]), N_CLASSES)  # argmax, info-poor
+    # Temperature-soften the teacher's logits (Hinton distillation), which
+    # spreads probability onto the runner-up classes - the "dark knowledge" a
+    # hard argmax label throws away.
+    soft_targets = softmax(teacher.decision_function(X[tr]) / DISTILL_T)
+    hard_targets = one_hot(teacher.predict(X[tr]), N_CLASSES)
 
-    # ---- STUDENT: tiny + fast (compressed 32-d features) --------------------
-    # Compress embeddings to a few dims so the student is genuinely tiny and
-    # capacity-limited — the regime where the teacher's soft "dark knowledge"
-    # actually helps the student generalise beyond what hard labels convey.
-    STUDENT_DIM = 8
+    # STUDENT: tiny and fast, on 8-d compressed features, so it is genuinely
+    # capacity-limited - the regime where soft labels are supposed to help.
     pca = PCA(n_components=STUDENT_DIM, random_state=0).fit(X[tr])
     Xs_tr, Xs_te = pca.transform(X[tr]), pca.transform(X[te])
+    soft = TinyStudent(STUDENT_DIM, N_CLASSES, seed=init_seed).fit(Xs_tr, soft_targets)
+    hard = TinyStudent(STUDENT_DIM, N_CLASSES, seed=init_seed).fit(Xs_tr, hard_targets)
 
-    print(f"Distilling into a TINY STUDENT ({STUDENT_DIM}-d features)...")
-    student_soft = TinyStudent(STUDENT_DIM, N_CLASSES).fit(Xs_tr, soft_targets)
-    student_hard = TinyStudent(STUDENT_DIM, N_CLASSES).fit(Xs_tr, hard_targets)
+    return {
+        "teacher": accuracy_score(y[te], teacher.predict(X[te])),
+        "hard": accuracy_score(y[te], hard.predict(Xs_te)),
+        "soft": accuracy_score(y[te], soft.predict(Xs_te)),
+        "teacher_params": teacher.coef_.size + teacher.intercept_.size,
+        "student_params": soft.n_params,
+        "n_test": len(te),
+    }
 
-    acc_soft = accuracy_score(true_y[te], student_soft.predict(Xs_te))
-    acc_hard = accuracy_score(true_y[te], student_hard.predict(Xs_te))
 
-    # ---- Report -------------------------------------------------------------
-    teacher_params = teacher.coef_.size + teacher.intercept_.size
-    print("\n==================  DISTILLATION RESULTS  ==================")
-    print(f"  TEACHER  (384-d, {teacher_params:>5} params): {teacher_acc:.1%}")
-    print(f"  STUDENT  on HARD labels ({STUDENT_DIM}-d, {student_hard.n_params:>3} params): {acc_hard:.1%}")
-    print(f"  STUDENT  on SOFT labels ({STUDENT_DIM}-d, {student_soft.n_params:>3} params): {acc_soft:.1%}")
-    print(f"  --> soft-label student keeps {acc_soft / teacher_acc:.0%} of teacher "
-          f"accuracy at {teacher_params // student_soft.n_params}x fewer params")
-    print("============================================================\n")
+def paired(X, y, splits=30) -> dict:
+    """Soft minus hard over many splits, each pair from the same start."""
+    diffs = np.array([(r := distill(X, y, split_seed=s, init_seed=s))["soft"] - r["hard"]
+                      for s in range(splits)])
+    sd = diffs.std(ddof=1)
+    half = 1.96 * sd / np.sqrt(splits)
+    return {"mean": float(diffs.mean()), "sd": float(sd),
+            "ci": (float(diffs.mean() - half), float(diffs.mean() + half)),
+            "soft_wins": int((diffs > 0).sum()), "ties": int((diffs == 0).sum()),
+            "hard_wins": int((diffs < 0).sum()), "splits": splits}
 
-    # ---- Visual -------------------------------------------------------------
+
+def save_figure(r: dict, path: Path = FIGURE) -> Path:
     fig, ax = plt.subplots(figsize=(9, 5.5), facecolor=BG)
     ax.set_facecolor(BG)
     names = ["Teacher\n(big, 384-d)", f"Student HARD\n(tiny, {STUDENT_DIM}-d)",
              f"Student SOFT\n(tiny, {STUDENT_DIM}-d)"]
-    vals = [teacher_acc, acc_hard, acc_soft]
+    vals = [r["teacher"], r["hard"], r["soft"]]
     bars = ax.bar(names, vals, color=PALETTE)
-    for b, v in zip(bars, vals):
+    for b, v in zip(bars, vals, strict=True):
         ax.text(b.get_x() + b.get_width() / 2, v + 0.01, f"{v:.1%}",
                 ha="center", color=FG, fontweight="bold")
     ax.set_ylim(0, 1.05)
-    ax.set_title("Knowledge distillation: a tiny student trained on SOFT labels\n"
-                 "nearly matches a big teacher at a fraction of the size",
+    ax.set_title("Knowledge distillation: a tiny student nearly matches a big teacher.\n"
+                 "Soft labels did not help it here.",
                  color=FG, fontsize=13, fontweight="bold", loc="left")
     ax.tick_params(colors=FG)
     for sp in ax.spines.values():
         sp.set_color(GRID)
-    fig.savefig("visuals/4_distillation.png", dpi=130, facecolor=BG,
-                bbox_inches="tight")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=130, facecolor=BG, bbox_inches="tight")
     plt.close(fig)
-    print("Saved visuals/4_distillation.png. Done.")
+    return path
+
+
+def main():
+    print("Building dataset and embedding messages...")
+    texts, true_y, _obs_y, _flip = build_dataset()
+    X = embed(texts)
+
+    print("Training the teacher, then two students from the same starting weights...")
+    r = distill(X, true_y)
+    print("\n==================  DISTILLATION RESULTS  ==================")
+    print(f"  TEACHER  (384-d, {r['teacher_params']:>5} params): {r['teacher']:.1%}")
+    print(f"  STUDENT  on HARD labels ({STUDENT_DIM}-d, {r['student_params']:>3} params): "
+          f"{r['hard']:.1%}")
+    print(f"  STUDENT  on SOFT labels ({STUDENT_DIM}-d, {r['student_params']:>3} params): "
+          f"{r['soft']:.1%}")
+    print(f"  --> the student keeps {max(r['hard'], r['soft']) / r['teacher']:.0%} of the "
+          f"teacher's accuracy at {r['teacher_params'] // r['student_params']}x fewer params")
+    print(f"  (one split of {r['n_test']} test messages: one message is "
+          f"{1 / r['n_test']:.1%})")
+
+    print("\nSoft vs hard labels, fairly: 30 splits, each pair from the same start...")
+    p = paired(X, true_y)
+    print(f"  soft minus hard: mean {p['mean'] * 100:+.2f} points, "
+          f"95% CI [{p['ci'][0] * 100:+.2f}, {p['ci'][1] * 100:+.2f}]")
+    print(f"  soft better in {p['soft_wins']}, tied in {p['ties']}, "
+          f"hard better in {p['hard_wins']} of {p['splits']}")
+    print("============================================================\n")
+
+    path = save_figure(r)
+    print(f"Saved {path}. Done.")
 
 
 if __name__ == "__main__":

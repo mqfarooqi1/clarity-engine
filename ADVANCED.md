@@ -89,7 +89,9 @@ A few things that make this usable rather than a science project:
   adjudications usually recover most of what a full relabel would, far cheaper.
 
 `llm_denoise.py` uses Claude with adaptive thinking, schema-constrained output,
-neighbour context, prompt caching on the fixed instructions, and an abstain path.
+neighbour context, and an abstain path. It does not use prompt caching: its
+instructions are a few hundred tokens, below the minimum length the API will
+cache, so a cache breakpoint would do nothing.
 
 ---
 
@@ -111,16 +113,18 @@ student to imitate those. The student ends up cheap to serve and close to the
 teacher in accuracy.
 
 The often-quoted advantage of *soft* labels over hard ones (the probability
-distribution carries inter-class information a hard label throws away) is real but,
-in my experience here, smaller and more situational than the literature suggests —
-see the demo note below.
+distribution carries inter-class information a hard label throws away) did not
+show up here at all — see the demo note below.
 
 > `distill_demo.py` runs this: a 384-d teacher labels the pool with
-> temperature-softened probabilities, and a tiny 8-d student (~45 params) imitates
-> it, recovering ~97% of the teacher's accuracy. The soft-label student only beat
-> the hard-label one once the student was small enough to be capacity-limited; on
-> the easy, separable version they were a wash. So the soft-label benefit showed
-> up, but it's not the headline it's sometimes made out to be.
+> temperature-softened probabilities, and a tiny 8-d student (45 params) imitates
+> it, keeping about 97% of the teacher's accuracy. That part holds. The soft-label
+> advantage does not: an earlier version appeared to show one, but it was 0.4
+> points on a single split — one test message — with the two students starting
+> from different random weights. Compared fairly, each pair from the same start,
+> over 30 splits, soft labels came out 0.5 points *worse* on average (95% CI −0.84
+> to −0.14) and won only 8 of the 30. Worth testing on your own data rather than
+> assuming.
 
 ### 4.3 If a frozen head plateaus: fine-tune small (LoRA/QLoRA)
 
@@ -156,12 +160,17 @@ coverage guarantee: instead of one label it returns a set that contains the true
 label with, say, 90% probability. Easy rows get a one-element set; vague ones get
 two or three. It wraps any model.
 
-> `conformal_demo.py` implements split conformal with randomised APS. Coverage
-> holds across a few confidence levels, and set size adapts — confident messages
-> get a single label, a vague "ok" expands to several. Two honest notes: plain
-> (non-randomised) APS over-covered and produced bloated sets on this data, which
-> is why I used the randomised variant; and coverage still runs a little above
-> target because the base model is accurate enough to cover with small sets.
+> `conformal_demo.py` implements split conformal with randomised APS, and set
+> size adapts — confident messages get a single label, a vague "ok" expands to
+> several. Plain (non-randomised) APS over-covered and produced bloated sets on
+> this data, which is why I used the randomised variant. But the randomised
+> variant can only hit its target by sometimes returning an *empty* set, and a
+> practical version that never does — always keeping the top class — can never
+> cover less than the classifier's own top-1 accuracy (95% here). So at 80% and
+> 90% targets it covers about 98%. The guarantee holds; it just stops tracking the
+> target. The demo prints both versions, averaged over 200 random draws: the
+> textbook rule lands at 81.2%, 90.3% and 95.9% for targets of 80, 90 and 95%,
+> returning an empty set up to 17% of the time.
 
 ### 5.3 Abstention + human-in-the-loop
 
@@ -179,8 +188,10 @@ with a few changes:
 - **Nearest neighbours:** swap exact k-NN for an ANN index (FAISS / ScaNN /
   hnswlib) past ~100k rows.
 - **Embedding:** batch on a GPU and cache the vectors; you only embed once.
-- **LLM step:** use the Batches API (about half price, async) and prompt-cache the
-  shared taxonomy/instructions — that prefix is identical on every call.
+- **LLM step:** use the Batches API (about half price, async), and prompt-cache the
+  shared taxonomy/instructions once they're long enough to cache — that prefix is
+  identical on every call, but the API ignores breakpoints below a minimum length,
+  which this repo's short prompt doesn't reach.
 - **Storage:** a vector DB; shard and stream.
 
 ---
@@ -191,7 +202,8 @@ with a few changes:
   pipeline never touches. This is the number that matters; everything else is a
   proxy.
 - **Label-recovery rate** on synthetically corrupted data (what the README
-  reports).
+  reports) — counted on the labels that are actually wrong, and reported
+  alongside the correct labels the cleaning breaks.
 - **Calibration (ECE)** — are the confidences honest?
 - **Coverage and set size** if you use conformal.
 - **Cost per corrected label** — the metric that decides whether the LLM tier is
@@ -206,7 +218,10 @@ with a few changes:
   abstain option, and spot-check against gold.
 - Keep the gold test set away from the cleaner, or you'll fool yourself.
 - The soft-label distillation benefit is data- and capacity-dependent; don't
-  assume it.
+  assume it. Here it didn't appear at all.
+- Check that a result is stable before reporting it. In this repo, ties between
+  repeated messages moved the confidence-gate result by up to eight points from
+  rounding alone, and the gate turned out to help only half the time.
 - Uncalibrated confidence is the quiet failure mode. Calibrate, and allow "unsure."
 
 ---

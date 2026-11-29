@@ -1,5 +1,9 @@
 # clarity-engine
 
+[![CI](https://github.com/mqfarooqi1/clarity-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/mqfarooqi1/clarity-engine/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+![MIT licence](https://img.shields.io/badge/License-MIT-blue.svg)
+
 A weekend project on a problem I keep running into at work: you're handed a pile
 of text with labels, and a good chunk of the labels are wrong. Before you train
 anything, it's worth trying to clean them up. This repo is me working through a
@@ -18,15 +22,24 @@ random corruption I inject here.
 | `distill_demo.py` | toy knowledge-distillation: big model labels data, tiny model imitates it | no |
 | `conformal_demo.py` | conformal prediction — returns label *sets* with a coverage guarantee | no |
 | `llm_denoise.py` | uses an LLM (Claude) to relabel only the genuinely ambiguous cases | yes |
+| `embeddings.py` | the sentence-embedding model all of them use | no |
 | `ADVANCED.md` | notes on how these pieces fit together and what I'd do at scale | — |
 
 ## The setup
 
-The generator makes ~930 short "customer messages" across 5 intents (billing,
-technical, shipping, cancellation, praise), adds the kind of mess real text has
-(typos, lowercasing, padding, some genuinely vague one-word messages), and then
-**flips ~45% of the labels to random other classes** to simulate sloppy
-annotation. I keep a clean held-out test set to score against.
+The generator makes 930 short "customer messages" across 5 intents (billing,
+technical, shipping, cancellation, praise) and adds the kind of mess real text
+has: typos, lowercasing, padding, and some genuinely vague one-word messages.
+Then it simulates sloppy annotation: it picks rows at a 45% rate and gives each a
+label drawn at random from all five intents. One in five of those draws lands
+back on the true label, so **41.8% of the labels end up wrong** (389 of 930). I
+keep a clean held-out test set to score against.
+
+> An earlier version of this README said about 45% of labels were corrupted, and
+> the script printed 51% — the share of rows *picked*, which with this seed
+> happened to be 50.5%. It also measured recovery against those picked rows,
+> which credited the cleaning with "fixing" labels that were never wrong.
+> Everything below counts the labels that actually are.
 
 The core idea is unremarkable and that's fine: a single label is noisy, but
 *meaning* is more stable. Two messages about double-charges land near each other
@@ -36,27 +49,53 @@ neighbours to second-guess its label.
 ## Label cleaning: similarity-weighted k-NN voting
 
 `clarity_engine.py` embeds every message with `all-MiniLM-L6-v2`, finds each
-message's nearest neighbours by cosine similarity, and lets them vote on the
+message's 15 nearest neighbours by cosine similarity, and lets them vote on the
 label (weighted by similarity). This is basically label propagation / a soft
 k-NN smoother — nothing novel, but it's easy to inspect and it works because
 random noise scatters across classes while the true class stays the plurality.
 
-What I saw on this synthetic data (≈45% of labels corrupted):
+One thing about this dataset shapes how to read the results: it repeats many
+messages word for word (336 distinct in 930), so many neighbours are exactly
+tied, and rounding decides which of them get picked. Two embedding libraries
+that agree to six decimal places can land on different sides of those ties. So
+the numbers below are the median and range over 30 runs, each with the
+embeddings nudged by one part in a million — far too little to change any
+meaning, but enough to re-roll the ties. `python clarity_engine.py --stability`
+reproduces them.
 
-| Trained on | Accuracy on the clean test set |
-|---|---|
-| the raw noisy labels | ~84% |
-| consensus-corrected labels | ~90% |
-| corrected + dropping low-confidence rows | ~93% |
+What happens to the labels:
 
-About 86% of the corrupted labels got flipped back to the right class without
-ever seeing ground truth. Two caveats worth stating plainly:
+| | Median | Range over 30 runs |
+|---|---|---|
+| wrong labels put right | 85.6% | 83.0 – 87.1% |
+| right labels made wrong | 7.7% | 6.8 – 9.1% |
+| label accuracy, from 58.2% to | 89.5% | 87.6 – 90.2% |
 
+And what a classifier trained on them scores on the clean test set:
+
+| Trained on | Median | Range over 30 runs |
+|---|---|---|
+| the raw noisy labels | 84.1% | 83.7 – 84.1% |
+| consensus-corrected labels | 91.4% | 90.1 – 92.3% |
+| corrected + dropping low-confidence rows | 91.2% | 85.8 – 93.6% |
+
+What that says:
+
+- **Cleaning works.** The corrected labels beat the raw ones in all 30 runs, by
+  about 7 points, without ever seeing ground truth.
+- **It has a cost.** It turns about 8% of the labels that were right into wrong
+  ones. Net, label accuracy goes from 58% to about 89%.
+- **The confidence gate does not reliably help.** It beats plain correction in
+  only 15 of the 30 runs, and swings by eight points. The reason is in the
+  figure below: 116 rows sit within 0.005 of its 0.6 cut-off — 9 of 15
+  neighbours agreeing is exactly 0.6 — so rounding decides whether they are
+  kept. An earlier version of this README reported the gate as the best result
+  (about 93%), from a run that landed near the top of that range.
 - Logistic regression on these embeddings is already fairly noise-robust, so the
-  raw baseline is higher than you'd expect. The gain from cleaning is real but
-  modest, and it would look different under non-random (systematic) noise.
-- The confidence "gate" helps partly by throwing away hard examples, which is
-  cheating a little if your real goal is coverage. Worth measuring both ways.
+  raw baseline is higher than you'd expect, and the gain would look different
+  under non-random (systematic) noise.
+
+The figures come from a single run:
 
 ![problem](visuals/1_problem.png)
 ![denoising](visuals/2_denoising.png)
@@ -70,7 +109,7 @@ Two things mattered more than the classifier itself:
    logistic-regression head gets you most of the way; swapping the head for an
    SVM or small MLP barely moves it.
 2. Fixing the labels was a bigger lever than changing the model. Same classifier,
-   cleaner labels, ~9 points.
+   cleaner labels, about 7 points.
 
 ## The other three scripts (smaller experiments)
 
@@ -80,22 +119,37 @@ is doing anything novel.
 
 **`distill_demo.py` — knowledge distillation.** A larger model (full 384-d
 embeddings) acts as a teacher and labels data with soft probabilities; a tiny
-linear student (8-d input, ~45 params) trains to imitate it. The student recovers
-~97% of the teacher's accuracy at a fraction of the size. The textbook claim that
-*soft* labels beat *hard* labels only showed up for me once the student was small
-enough to be capacity-limited — on the easy, separable version the two were
-indistinguishable. So: real effect, but smaller and more situational than the
-distillation literature might lead you to expect.
+linear student (8-d input, 45 params) trains to imitate it. The student gets
+within about 3 points of the teacher (91% against 94%) at 1/42 of the size. The
+textbook claim that *soft* labels beat *hard* labels did not hold up here. An
+earlier version seemed to show it — by 0.4 points on one split, which is one
+test message, with the two students starting from different random weights.
+Compared fairly, each pair from the same start, over 30 splits, soft labels came
+out 0.5 points *worse* on average (95% CI −0.84 to −0.14) and won only 8 of the
+30. The script prints that comparison.
 
 ![distillation](visuals/4_distillation.png)
 
 **`conformal_demo.py` — conformal prediction.** Instead of one label, it returns
-a *set* with a coverage guarantee (the true label lands in the set at least
-~90% of the time). Confident messages get a single label; the genuinely vague
-ones ("ok", "?") expand to several — which is the honest answer. I used
-randomised APS; plain APS over-covered badly and produced bloated sets on this
-data. Note the coverage runs a bit above target because the base model is
-accurate enough that even small sets cover well.
+a *set* with a coverage guarantee: the true label lands in the set at least, say,
+90% of the time. Confident messages get a single label; the genuinely vague ones
+("ok", "?") expand to several — which is the honest answer. I used randomised
+APS, since plain APS over-covered badly and produced bloated sets on this data.
+
+The interesting part is a detail of the method. Randomised APS can only hit its
+target by sometimes returning an *empty* set, which is a strange thing to hand a
+person, so a practical version always keeps the top class. The guarantee still
+holds, but coverage can then never fall below the classifier's own top-1 accuracy
+— 95% here. The script runs both, averaged over 200 random draws:
+
+| Target | Never-empty sets | Textbook sets | Empty sets (textbook) |
+|---|---|---|---|
+| 80% | 98.0% | 81.2% | 16.8% |
+| 90% | 98.6% | 90.3% | 8.3% |
+| 95% | 99.3% | 95.9% | 3.5% |
+
+So never-empty sets over-cover heavily at low targets — not because accuracy lets
+small sets cover well, but because they are not allowed to be empty.
 
 ![conformal](visuals/5_conformal.png)
 
@@ -104,28 +158,49 @@ this sends the message (plus its noisy neighbours as context) to Claude and asks
 for a label with a confidence and an explicit "uncertain" option, using
 structured outputs so the result is always one of the known classes. The point
 isn't to relabel everything with an LLM — that's slow and expensive — but to
-spend it only on the residual the cheap method leaves behind. Requires
-`ANTHROPIC_API_KEY`; without one it just prints what it would do.
+spend it only on the residual the cheap method leaves behind. It runs Claude
+Opus 5.5 with room for its thinking (16,000 tokens; an earlier limit of 2,000
+could be used up before the label was written), and raises `DenoiseError` if the
+model declines or is cut off, rather than quietly returning nothing. It needs
+Anthropic credentials — `ANTHROPIC_API_KEY`, or a profile from `ant auth login`;
+without them it prints what it would do.
 
 ## Running it
+
+Python 3.11 or later.
 
 ```bash
 pip install -r requirements.txt
 
-python clarity_engine.py     # label cleaning + training, writes figures to visuals/
-python distill_demo.py       # teacher -> student distillation
-python conformal_demo.py     # conformal prediction sets
+python clarity_engine.py               # label cleaning + training, writes figures to visuals/
+python clarity_engine.py --stability   # the medians and ranges above (a few seconds)
+python distill_demo.py                 # teacher -> student distillation
+python conformal_demo.py               # conformal prediction sets
 
-# optional, needs a key:
+# optional, needs credentials:
 export ANTHROPIC_API_KEY=...        # PowerShell: $env:ANTHROPIC_API_KEY="..."
 python llm_denoise.py
 ```
 
-First run downloads the ~90 MB embedding model, then everything is offline except
-the LLM script.
+The first run downloads the all-MiniLM-L6-v2 embedding model (about 90 MB, once),
+then everything is offline except the LLM script. It runs through
+[fastembed](https://github.com/qdrant/fastembed) on ONNX Runtime, so there is no
+PyTorch to install; the vectors match sentence-transformers' to six decimal
+places, which is where the tie-breaking above comes from.
 
-Requirements: Python 3.9+, numpy, scikit-learn, matplotlib, sentence-transformers,
-and (for the LLM script) anthropic + pydantic.
+### Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest                      # everything
+pytest -m "not model"       # skip the ones that load the embedding model
+```
+
+The tests marked `model` re-run every number on this page with the real model —
+the stability table, the distillation comparison, both conformal rules — and CI
+runs them on Linux, Windows and macOS. The LLM script's tests drive the real
+Anthropic SDK against scripted responses, so they check the request it sends and
+its handling of refusals and truncated answers without a key or any cost.
 
 ## What I'd do differently for real data
 
@@ -136,6 +211,8 @@ and (for the LLM script) anthropic + pydantic.
   rows where both agree, send the disagreements to review or the LLM.
 - Actually measure calibration (ECE), not just accuracy, before trusting any
   confidence score.
+- Report a spread, not a single run. Ties and thresholds can move a result by
+  several points, as the confidence gate shows.
 
 See `ADVANCED.md` for the longer version of these notes.
 
