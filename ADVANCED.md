@@ -221,7 +221,9 @@ with a few changes:
   assume it. Here it didn't appear at all.
 - Check that a result is stable before reporting it. In this repo, ties between
   repeated messages moved the confidence-gate result by up to eight points from
-  rounding alone, and the gate turned out to help only half the time.
+  rounding alone, and the gate turned out to help half the time or less. Even
+  the processor matters: the last bits of the embeddings differ between CPUs,
+  and that was enough to change how many rows landed on the gate's cut-off.
 - Uncalibrated confidence is the quiet failure mode. Calibrate, and allow "unsure."
 
 ---

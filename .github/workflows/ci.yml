@@ -57,10 +57,23 @@ jobs:
           # can shift slightly by platform. Post them so the spread is visible.
           {
             python clarity_engine.py --stability | grep -E "%|beats"
+            python -c "import clarity_engine as ce, numpy as np; c = ce.run()['confidence']; print('rows within 0.005 of the gate:', int((np.abs(c - 0.6) < 0.005).sum()))"
+          } 2>/dev/null > tie-sensitive.txt
+          {
             python distill_demo.py | grep -E "TEACHER|STUDENT|soft minus|better in"
             python conformal_demo.py | grep -E "top-1|^ +[0-9]+% +\|"
-            python -c "import clarity_engine as ce, numpy as np; c = ce.run()['confidence']; print('rows within 0.005 of the gate:', int((np.abs(c - 0.6) < 0.005).sum()))"
-          } 2>/dev/null | while IFS= read -r line; do echo "::notice title=${{ runner.os }} py${{ matrix.python }}::$line"; done
+          } 2>/dev/null > stable.txt
+          # Everything goes in the run summary; GitHub allows ten notices per
+          # step, so only the tie-sensitive lines become notices.
+          {
+            echo "### ${{ runner.os }}, Python ${{ matrix.python }}"
+            echo '```'
+            cat tie-sensitive.txt stable.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            echo "::notice title=${{ runner.os }} py${{ matrix.python }}::$line"
+          done < tie-sensitive.txt
 
   lint:
     runs-on: ubuntu-latest

@@ -61,7 +61,11 @@ that agree to six decimal places can land on different sides of those ties. So
 the numbers below are the median and range over 30 runs, each with the
 embeddings nudged by one part in a million — far too little to change any
 meaning, but enough to re-roll the ties. `python clarity_engine.py --stability`
-reproduces them.
+reproduces them. Even the medians move a little from machine to machine — by up
+to about a point across the processors CI runs on, because ONNX Runtime picks
+different low-level routines on different CPUs and the last bits decide ties.
+The tables are from one Windows machine; the conclusions below hold on all of
+them.
 
 What happens to the labels:
 
@@ -86,11 +90,13 @@ What that says:
 - **It has a cost.** It turns about 8% of the labels that were right into wrong
   ones. Net, label accuracy goes from 58% to about 89%.
 - **The confidence gate does not reliably help.** It beats plain correction in
-  only 15 of the 30 runs, and swings by eight points. The reason is in the
-  figure below: 116 rows sit within 0.005 of its 0.6 cut-off — 9 of 15
-  neighbours agreeing is exactly 0.6 — so rounding decides whether they are
-  kept. An earlier version of this README reported the gate as the best result
-  (about 93%), from a run that landed near the top of that range.
+  half the runs or fewer — between 8 and 15 of the 30, depending on the
+  machine — and swings by seven or eight points. The reason is in the figure
+  below: roughly a hundred rows (68 to 116, depending on the machine) sit within
+  0.005 of its 0.6 cut-off — 9 of 15 neighbours agreeing is exactly 0.6 — so
+  rounding decides whether they are kept. An earlier version of this README
+  reported the gate as the best result (about 93%), from a run that landed near
+  the top of that range.
 - Logistic regression on these embeddings is already fairly noise-robust, so the
   raw baseline is higher than you'd expect, and the gain would look different
   under non-random (systematic) noise.
