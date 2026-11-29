@@ -102,6 +102,7 @@ jobs:
           key: fastembed-${{ runner.os }}-all-MiniLM-L6-v2
       - run: python clarity_engine.py
       - run: python clarity_engine.py --stability
+      - run: python clarity_engine.py --grouped-holdout
       - run: python distill_demo.py
       - run: python conformal_demo.py
       - name: llm_denoise.py without a key prints its plan and exits cleanly

@@ -45,3 +45,25 @@ def test_neighbour_voting_overrules_an_isolated_wrong_label() -> None:
     assert np.array_equal(corrected, y)
     assert np.allclose(votes.sum(axis=1), 1.0, atol=1e-6)
     assert confidence.min() > 0.5
+
+
+def test_grouped_evaluation_cleans_only_training_labels(monkeypatch) -> None:
+    texts, true_y, obs_y, _ = ce.build_dataset()
+    rng = np.random.default_rng(0)
+    embeddings = np.eye(len(ce.INTENTS))[true_y]
+    embeddings += rng.normal(scale=0.01, size=embeddings.shape)
+    original_consensus = ce.semantic_consensus
+    cleaning_inputs = []
+
+    def record_consensus(rows, labels, k):
+        cleaning_inputs.append((rows, labels))
+        return original_consensus(rows, labels, k=k)
+
+    monkeypatch.setattr(ce, "semantic_consensus", record_consensus)
+    result = ce.run_grouped(embeddings)
+    assert set(texts[result["tr"]]).isdisjoint(texts[result["te"]])
+    assert len(result["tr"]) + len(result["te"]) == len(texts)
+    (cleaned_rows, cleaned_labels), = cleaning_inputs
+    assert np.array_equal(cleaned_rows, embeddings[result["tr"]])
+    assert np.array_equal(cleaned_labels, obs_y[result["tr"]])
+    assert set(result["accuracy"]) == {"raw", "corrected", "gated"}

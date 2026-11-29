@@ -35,7 +35,7 @@ has: typos, lowercasing, padding, and some genuinely vague one-word messages.
 Then it simulates sloppy annotation: it picks rows at a 45% rate and gives each a
 label drawn at random from all five intents. One in five of those draws lands
 back on the true label, so **41.8% of the labels end up wrong** (389 of 930). I
-keep a clean held-out test set to score against.
+score classifier predictions against clean test labels.
 
 > An earlier version of this README said about 45% of labels were corrupted, and
 > the script printed 51% — the share of rows *picked*, which with this seed
@@ -77,7 +77,10 @@ What happens to the labels:
 | right labels made wrong | 7.7% | 6.8 – 9.1% |
 | label accuracy, from 58.2% to | 89.5% | 87.6 – 90.2% |
 
-And what a classifier trained on them scores on the clean test set:
+The original experiment splits by row and cleans the whole pool before
+training. Noisy test labels can therefore influence the corrected training
+labels, and exact message strings can occur on both sides of the split. The
+following scores describe that transductive setup.
 
 | Trained on | Median | Range over 30 runs |
 |---|---|---|
@@ -108,6 +111,18 @@ The figures come from a single run:
 ![problem](visuals/1_problem.png)
 ![denoising](visuals/2_denoising.png)
 ![results](visuals/3_results.png)
+
+### Evaluation on unseen message strings
+
+Run `python clarity_engine.py --grouped-holdout` for a separate classifier
+comparison. It keeps all copies of an exact message string in one fold and
+cleans only the training fold's noisy labels. One Windows run with Python
+3.14.10, scikit-learn 1.9.1, fastembed 0.9.1, and ONNX Runtime 1.32.0 used
+698 training rows and 232 test rows. The raw, corrected, and gated models
+scored 78.0%, 84.1%, and 85.3%, respectively. The gate retained 37% of training
+rows. All three classifiers use the same fixed test fold, and variants of a
+synthetic message template can still occur on both sides. Small numerical
+differences can change which rows clear the confidence gate.
 
 ## On the model choice
 
@@ -182,6 +197,7 @@ pip install -r requirements.txt
 
 python clarity_engine.py               # label cleaning + training, writes figures to visuals/
 python clarity_engine.py --stability   # the medians and ranges above (a few seconds)
+python clarity_engine.py --grouped-holdout  # clean train labels and test on unseen exact strings
 python distill_demo.py                 # teacher -> student distillation
 python conformal_demo.py               # conformal prediction sets
 

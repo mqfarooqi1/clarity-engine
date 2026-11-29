@@ -33,7 +33,7 @@ from matplotlib.gridspec import GridSpec  # noqa: E402
 from sklearn.decomposition import PCA  # noqa: E402
 from sklearn.linear_model import LogisticRegression  # noqa: E402
 from sklearn.metrics import accuracy_score, confusion_matrix  # noqa: E402
-from sklearn.model_selection import train_test_split  # noqa: E402
+from sklearn.model_selection import StratifiedGroupKFold, train_test_split  # noqa: E402
 from sklearn.neighbors import NearestNeighbors  # noqa: E402
 
 from embeddings import embed  # noqa: E402
@@ -306,7 +306,7 @@ def run(embeddings: np.ndarray | None = None) -> dict:
     texts, true_y, obs_y, _picked = build_dataset()
     embeds = embed(texts) if embeddings is None else embeddings
 
-    # Hold out a CLEAN test set (true labels) to judge everyone fairly.
+    # Original experiment: hold out true labels for scoring, but clean the whole pool.
     idx = np.arange(len(texts))
     tr, te = train_test_split(idx, test_size=0.25, random_state=0, stratify=true_y)
 
@@ -324,6 +324,26 @@ def run(embeddings: np.ndarray | None = None) -> dict:
         "te": te, "pred_noisy": pred_noisy, "pred_gate": pred_gate,
         "kept_by_gate": float(gate.mean()),
         "accuracy": {"raw": acc_noisy, "corrected": acc_corr, "gated": acc_gate},
+    }
+
+
+def run_grouped(embeddings: np.ndarray | None = None) -> dict:
+    """Train with cleaned labels and test on unseen exact message strings."""
+    texts, true_y, obs_y, _ = build_dataset()
+    embeds = embed(texts) if embeddings is None else embeddings
+    # Keep identical strings together even when their true labels differ.
+    folds = StratifiedGroupKFold(n_splits=4, shuffle=True, random_state=0)
+    tr, te = next(folds.split(embeds, true_y, groups=texts))
+    X_tr, X_te = embeds[tr], embeds[te]
+    corrected, confidence, _ = semantic_consensus(X_tr, obs_y[tr], k=15)
+    gate = confidence >= 0.6
+
+    acc_raw, _ = train_eval(X_tr, obs_y[tr], X_te, true_y[te])
+    acc_corrected, _ = train_eval(X_tr, corrected, X_te, true_y[te])
+    acc_gated, _ = train_eval(X_tr[gate], corrected[gate], X_te, true_y[te])
+    return {
+        "tr": tr, "te": te, "kept_by_gate": float(gate.mean()),
+        "accuracy": {"raw": acc_raw, "corrected": acc_corrected, "gated": acc_gated},
     }
 
 
@@ -374,9 +394,23 @@ def print_stability(s: dict) -> None:
 
 
 def main():
-    import sys
+    import argparse
 
-    if "--stability" in sys.argv:
+    parser = argparse.ArgumentParser(description="Evaluate synthetic label cleaning.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stability", action="store_true", help="reproduce the original tables")
+    mode.add_argument("--grouped-holdout", action="store_true",
+                      help="hold out exact message groups and clean only training labels")
+    args = parser.parse_args()
+    if args.grouped_holdout:
+        result = run_grouped()
+        print(f"Grouped holdout: {len(result['tr'])} train rows, {len(result['te'])} test rows")
+        for name, value in result["accuracy"].items():
+            print(f"  {name:>9} labels: {value:.1%}")
+        print(f"  Confidence gate kept {result['kept_by_gate']:.0%} of training rows.")
+        return
+
+    if args.stability:
         print(f"Rerunning everything {STABILITY_TRIALS} times...")
         print_stability(stability())
         return
