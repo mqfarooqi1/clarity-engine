@@ -4,6 +4,8 @@
 ![Python 3.11 to 3.14](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue.svg)
 ![MIT licence](https://img.shields.io/badge/License-MIT-blue.svg)
 
+**Website:** [mqfarooqi1.github.io/clarity-engine](https://mqfarooqi1.github.io/clarity-engine/)
+
 A weekend project on a problem I keep running into at work: you're handed a pile
 of text with labels, and a good chunk of the labels are wrong. Before you train
 anything, it's worth trying to clean them up. This repo is me working through a

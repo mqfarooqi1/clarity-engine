@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clarity-engine - cleaning wrong labels out of a text dataset before training</title>
+<meta name="description" content="Similarity-weighted neighbour voting fixes most wrong labels in a noisy text dataset, at a measured cost, with distillation and conformal prediction experiments alongside.">
+<link rel="canonical" href="https://mqfarooqi1.github.io/clarity-engine/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="clarity-engine">
+<meta property="og:description" content="Neighbour voting takes label accuracy from 58% to about 89% and breaks about 8% of the right labels, and a popular confidence gate turns out not to help. Medians over 30 runs.">
+<meta property="og:url" content="https://mqfarooqi1.github.io/clarity-engine/">
+<meta property="og:image" content="https://mqfarooqi1.github.io/clarity-engine/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="clarity-engine: Cleaning wrong labels out of a text dataset before training anything, and measuring how far it gets.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151b23" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<nav class="nav" aria-label="Primary">
+  <div class="nav-inner">
+    <a class="nav-brand" href="#top">
+      <img src="logo.svg" alt="" width="26" height="26">
+      <span>clarity-engine</span>
+    </a>
+    <div class="nav-links">
+      <a href="#result">Result</a>
+      <a href="#labels">Labels</a>
+      <a href="#gate">Gate</a>
+      <a href="#experiments">Experiments</a>
+      <a href="#run">Run</a>
+      <a href="#future">Future scope</a>
+      <a href="https://github.com/mqfarooqi1/clarity-engine">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header id="top">
+  <div class="wrap">
+    <div class="hero">
+      <img class="hero-logo" src="logo.svg" alt="" width="72" height="72">
+      <div>
+        <h1>clarity-engine</h1>
+        <p class="tagline">Cleaning wrong labels out of a text dataset before training anything, and measuring how far it gets.</p>
+      </div>
+    </div>
+
+    <div class="badges">
+      <a href="https://github.com/mqfarooqi1/clarity-engine/actions/workflows/ci.yml"><img src="https://github.com/mqfarooqi1/clarity-engine/actions/workflows/ci.yml/badge.svg" alt="CI status" height="20"></a>
+      <img src="https://img.shields.io/badge/python-3.11%E2%80%933.14-blue.svg" alt="Python 3.11 to 3.14" height="20">
+      <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT licence" height="20">
+    </div>
+
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/mqfarooqi1/clarity-engine">View the code on GitHub</a>
+      <a class="btn btn-secondary" href="#run">Run it yourself</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<section id="result">
+  <h2>What the neighbours voted</h2>
+  <p>
+    930 short customer messages across five intents, labelled by a simulated sloppy annotator
+    who got 41.8% of them wrong. Each message's 15 nearest neighbours in embedding space vote on
+    its label, weighted by how similar they are. Five real rows:
+  </p>
+  <div class="exhibit">
+    <table class="ledger" data-test-ledger>
+      <thead><tr><th>Message</th><th>Label given</th><th>Neighbours voted</th><th>Outcome</th></tr></thead>
+      <tbody>
+        <tr data-row="68"><td>“I was charged twice for the mobile app”</td><td data-label="Given"><s>technical</s><span class="sr"> (wrong)</span></td><td data-label="Voted" class="vote">billing</td><td class="outcome fixed">fixed</td></tr>
+        <tr data-row="207"><td>“it says server error every time”</td><td data-label="Given"><s>praise</s><span class="sr"> (wrong)</span></td><td data-label="Voted" class="vote">technical</td><td class="outcome fixed">fixed</td></tr>
+        <tr data-row="354"><td>“my rder has not arrived yet asap”</td><td data-label="Given"><s>billing</s><span class="sr"> (wrong)</span></td><td data-label="Voted" class="vote">shipping</td><td class="outcome fixed">fixed</td></tr>
+        <tr data-row="459"><td>“can you ship your product faster thanks”</td><td data-label="Given"><s>praise</s><span class="sr"> (wrong)</span></td><td data-label="Voted" class="vote">shipping</td><td class="outcome fixed">fixed</td></tr>
+        <tr data-row="771" class="cost"><td>“i love the new the premium plan feature”</td><td data-label="Given">praise</td><td data-label="Voted" class="vote"><s>technical</s><span class="sr"> (wrong)</span></td><td class="outcome broken">broken</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    The first four had wrong labels, and the vote put them right, typos and all. The last one
+    was labelled correctly, but its closest neighbours are complaints that the premium plan's
+    button does nothing: the shared product name outweighed the praise. Cleaning does both, as
+    the tables below show, and these five come out the same in every one of the 30 runs behind
+    them.
+  </p>
+</section>
+
+<section id="labels">
+  <h2>What happens to the labels</h2>
+  <p>
+    The dataset repeats many messages word for word, so neighbours are often exactly tied and
+    rounding decides between them. Each number here is therefore the median and range over 30
+    runs, each with the embeddings nudged by one part in a million: far too little to change any
+    meaning, enough to re-roll the ties.
+  </p>
+  <div class="table-scroll">
+    <table class="num">
+      <thead><tr><th><span class="sr">Measure</span></th><th>Median</th><th>Range over 30 runs</th></tr></thead>
+      <tbody>
+        <tr><td>Wrong labels put right</td><td>85.6%</td><td>83.0–87.1%</td></tr>
+        <tr><td>Right labels made wrong</td><td>7.7%</td><td>6.8–9.1%</td></tr>
+        <tr><td>Label accuracy, from 58.2% to</td><td>89.5%</td><td>87.6–90.2%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>And what a classifier trained on them scores on clean test data</h3>
+  <div class="table-scroll">
+    <table class="num">
+      <thead><tr><th>Trained on</th><th>Median</th><th>Range over 30 runs</th></tr></thead>
+      <tbody>
+        <tr><td>The raw noisy labels</td><td>84.1%</td><td>83.7–84.1%</td></tr>
+        <tr><td>Consensus-corrected labels</td><td>91.4%</td><td>90.1–92.3%</td></tr>
+        <tr><td>Corrected, low-confidence rows dropped</td><td>91.2%</td><td>85.8–93.6%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><strong>Cleaning works.</strong> The corrected labels beat the raw ones in all 30 runs,
+      by about 7 points, without ever seeing the true labels.</li>
+    <li><strong>It has a cost.</strong> About 8% of the labels that were right become wrong.
+      Net, label accuracy goes from 58% to about 89%.</li>
+    <li><strong>The confidence gate does not reliably help.</strong> Dropping low-confidence rows
+      beats plain correction in half the runs or fewer, between 8 and 15 of the 30 depending on
+      the machine, and swings by seven or eight points.</li>
+  </ul>
+  <figure>
+    <img src="visuals/2_denoising.png" width="1642" height="783" loading="lazy"
+         alt="Left: the messages in embedding space, coloured by corrected label. Right: a histogram of how sure each vote is, with a dashed line at the gate and the tallest bar starting right at it.">
+    <figcaption>From a single run. On the right, how sure each vote is: the dashed line is the
+      gate at 0.6, and the tallest bar starts right at it, which is the problem the next section
+      explains.</figcaption>
+  </figure>
+</section>
+
+<section id="gate">
+  <h2>Why the gate is unreliable</h2>
+  <p>
+    The gate keeps a row when at least 0.6 of the vote agrees, and 9 of 15 neighbours agreeing is
+    exactly 0.6. With only 336 distinct messages among the 930, many rows land right on the
+    cut-off: roughly a hundred sit within 0.005 of it, 68 to 126 on the machines tested so far.
+    Whether each one is kept comes down to rounding, and the gate's result moves with it.
+  </p>
+  <p>
+    Even the processor matters. ONNX Runtime picks different low-level routines on different
+    CPUs, so the last bits of the embeddings differ, and those bits decide ties. The medians
+    above move by up to about a point between machines; the conclusions hold on all of them.
+  </p>
+  <div class="note">
+    <p>
+      An earlier version of this project reported the gate as the best result, about 93%, from a
+      run that happened to land near the top of its range. Reporting a spread instead of a
+      single run is what caught it.
+    </p>
+  </div>
+</section>
+
+<section id="experiments">
+  <h2>Three smaller experiments</h2>
+  <h3>Distillation: a small student imitating a big teacher</h3>
+  <p>
+    A teacher using the full 384-dimensional embeddings labels data with soft probabilities, and
+    a linear student with 45 parameters learns to imitate it. The student gets within about 3
+    points of the teacher, 91% against 94%, at 1/42 of the size.
+  </p>
+  <p>
+    The textbook claim that soft labels beat hard ones did not hold. Compared fairly, each pair
+    starting from the same weights, over 30 splits, soft labels came out 0.5 points worse on
+    average (95% CI &minus;0.84 to &minus;0.14) and won only 8 of the 30.
+  </p>
+  <h3>Conformal prediction: sets of labels with a coverage guarantee</h3>
+  <p>
+    Instead of one label, return a set that contains the right one at least, say, 90% of the
+    time. Confident messages get a single label; vague ones such as “ok” get several. The
+    textbook rule meets its target partly by sometimes returning an empty set. A practical rule
+    that always keeps the top class can never cover less than the classifier's own top-1
+    accuracy, 95% here, so it over-covers at low targets. Averaged over 200 random draws:
+  </p>
+  <div class="table-scroll">
+    <table class="num">
+      <thead><tr><th>Target</th><th>Never-empty sets</th><th>Textbook sets</th><th>Empty sets (textbook)</th></tr></thead>
+      <tbody>
+        <tr><td>80%</td><td>98.0%</td><td>81.2%</td><td>16.8%</td></tr>
+        <tr><td>90%</td><td>98.6%</td><td>90.3%</td><td>8.3%</td></tr>
+        <tr><td>95%</td><td>99.3%</td><td>95.9%</td><td>3.5%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>A language model for the rows the vote cannot settle</h3>
+  <p>
+    <code>llm_denoise.py</code> sends only the ambiguous rows to Claude Opus 5.5, with each
+    row's neighbours as context and an explicit “uncertain” option, and uses structured output
+    so the answer is always one of the known labels. It needs Anthropic credentials; without
+    them it prints its plan.
+  </p>
+</section>
+
+<section id="run">
+  <h2>Run it yourself</h2>
+  <pre><code>pip install -r requirements.txt
+python clarity_engine.py               # cleaning and training; writes the figures
+python clarity_engine.py --stability   # the medians and ranges above
+python distill_demo.py                 # teacher and student
+python conformal_demo.py               # conformal prediction sets</code></pre>
+  <p>
+    Python 3.11 to 3.14. The first run downloads the embedding model, about 90&nbsp;MB, once,
+    and runs it through ONNX Runtime, so there is no PyTorch to install.
+  </p>
+  <p>
+    The tests re-run every number in the README with the real model on Linux, Windows and macOS,
+    and check this page against the README and the code, the five rows above included.
+  </p>
+  <pre><code>pip install -r requirements-dev.txt
+pytest</code></pre>
+</section>
+
+<section id="future">
+  <h2>Future scope</h2>
+  <ul>
+    <li><strong>Real noise:</strong> a real labelled sample as ground truth, instead of uniform
+      random corruption. Real mistakes cluster in particular classes and hard examples.</li>
+    <li><strong>Fix the gate's ties:</strong> vote once per distinct message, or move the cut-off
+      between the steps such votes take (0.63 sits between 9/15 and 10/15), then choose it on
+      held-out data rather than by hand.</li>
+    <li><strong>A second opinion:</strong> cross-check the vote against confident learning
+      (<a href="https://github.com/cleanlab/cleanlab">cleanlab</a>), and send the rows where they
+      disagree to review or to the language model.</li>
+    <li><strong>Calibration:</strong> measure expected calibration error before trusting any
+      confidence score.</li>
+    <li><strong>Scale:</strong> an approximate nearest-neighbour index past about 100,000
+      rows.</li>
+    <li><strong>Python 3.15</strong>, once ONNX Runtime publishes wheels for it.</li>
+  </ul>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    Built by <a href="https://github.com/mqfarooqi1">Muhammad Farooqi</a>. The code is on
+    <a href="https://github.com/mqfarooqi1/clarity-engine">GitHub</a> under the MIT licence.
+  </div>
+</footer>
+
+</body>
+</html>
