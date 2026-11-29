@@ -1,7 +1,7 @@
 # clarity-engine
 
 [![CI](https://github.com/mqfarooqi1/clarity-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/mqfarooqi1/clarity-engine/actions/workflows/ci.yml)
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+![Python 3.11 to 3.14](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue.svg)
 ![MIT licence](https://img.shields.io/badge/License-MIT-blue.svg)
 
 A weekend project on a problem I keep running into at work: you're handed a pile
@@ -173,7 +173,7 @@ without them it prints what it would do.
 
 ## Running it
 
-Python 3.11 or later.
+Python 3.11 to 3.14. Python 3.15 is waiting on ONNX Runtime; see Future scope.
 
 ```bash
 pip install -r requirements.txt
@@ -208,17 +208,31 @@ runs them on Linux, Windows and macOS. The LLM script's tests drive the real
 Anthropic SDK against scripted responses, so they check the request it sends and
 its handling of refusals and truncated answers without a key or any cost.
 
-## What I'd do differently for real data
+## Future scope
 
-- Use a real labelled sample as ground truth instead of synthetic corruption —
-  the whole thing is only as honest as the noise model.
-- Swap exact k-NN for an ANN index (FAISS/hnswlib) once you're past ~100k rows.
-- Cross-check the k-NN cleaning against confident learning (`cleanlab`); trust the
-  rows where both agree, send the disagreements to review or the LLM.
-- Actually measure calibration (ECE), not just accuracy, before trusting any
-  confidence score.
-- Report a spread, not a single run. Ties and thresholds can move a result by
-  several points, as the confidence gate shows.
+- **Real noise.** Use a real labelled sample as ground truth instead of uniform
+  random corruption. Real mistakes cluster in particular classes and in hard
+  examples, and the evaluation is only as honest as its noise model.
+- **Fix the gate's ties.** Many messages repeat word for word, and identical
+  copies all vote with weight 1.0. So when a message's 15 neighbours are all
+  copies of it and 9 of them carry the same label, its vote share is exactly
+  0.6, which is the gate's cut-off. Voting once per distinct message, or a
+  cut-off between the steps such votes move in (0.63 sits between 9/15 and
+  10/15), should stop rounding from deciding which rows are kept. The gate could
+  then be judged on its merits, with a cut-off chosen on held-out data rather
+  than by hand.
+- **A second opinion.** Cross-check the k-NN cleaning against confident learning
+  ([cleanlab](https://github.com/cleanlab/cleanlab)): trust the rows where both
+  agree, and send the disagreements to review or to the LLM.
+- **Calibration.** Measure expected calibration error, not just accuracy, before
+  trusting any confidence score.
+- **Scale.** Swap exact k-NN for an approximate index (FAISS, hnswlib) past about
+  100,000 rows.
+- **Python 3.15.** Add it to CI once ONNX Runtime, which the embedding model runs
+  on, publishes wheels for it. As of November 2026 it hasn't.
+
+Whatever gets added, report a spread rather than a single run: ties and
+thresholds moved the gate's result by several points here.
 
 See `ADVANCED.md` for the longer version of these notes.
 
