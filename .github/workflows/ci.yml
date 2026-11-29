@@ -38,7 +38,29 @@ jobs:
           path: .fastembed-cache
           key: fastembed-${{ runner.os }}-all-MiniLM-L6-v2
       - name: Tests, including the README's numbers with the real model
-        run: pytest -q
+        shell: bash
+        run: |
+          set +e
+          pytest -q --tb=line -rf 2>&1 | tee pytest.out
+          status=${PIPESTATUS[0]}
+          # Surface each failing assertion on the run page, not only in the log.
+          grep -E "^(FAILED|E +)" pytest.out | head -40 | while IFS= read -r line; do
+            echo "::error title=pytest::$line"
+          done
+          exit $status
+      - name: The numbers this platform produces
+        if: always()
+        shell: bash
+        run: |
+          # Some results depend on ties between repeated messages, and the last
+          # bits of the embeddings differ between processors, so the numbers
+          # can shift slightly by platform. Post them so the spread is visible.
+          {
+            python clarity_engine.py --stability | grep -E "%|beats"
+            python distill_demo.py | grep -E "TEACHER|STUDENT|soft minus|better in"
+            python conformal_demo.py | grep -E "top-1|^ +[0-9]+% +\|"
+            python -c "import clarity_engine as ce, numpy as np; c = ce.run()['confidence']; print('rows within 0.005 of the gate:', int((np.abs(c - 0.6) < 0.005).sum()))"
+          } 2>/dev/null | while IFS= read -r line; do echo "::notice title=${{ runner.os }} py${{ matrix.python }}::$line"; done
 
   lint:
     runs-on: ubuntu-latest
