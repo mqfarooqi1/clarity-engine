@@ -1,5 +1,29 @@
-# Tool settings only: this repo is a set of scripts, not an installable package.
-# Dependencies are in requirements.txt.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clarity-engine-mcp"
+version = "0.1.0"
+description = "Local label audits for text datasets with a read-only MCP tool"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["mcp>=1.27.2,<2", "pydantic>=2.7,<3", "scikit-learn>=1.4,<2"]
+
+[project.optional-dependencies]
+minilm = ["fastembed>=0.9.1,<1"]
+
+[project.urls]
+Repository = "https://github.com/mqfarooqi1/clarity-engine"
+Issues = "https://github.com/mqfarooqi1/clarity-engine/issues"
+
+[project.scripts]
+clarity-label-audit = "label_audit:main"
+clarity-engine-mcp = "clarity_engine_mcp:main"
+
+[tool.setuptools]
+py-modules = ["clarity_engine_mcp", "embeddings", "label_audit"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
