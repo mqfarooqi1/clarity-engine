@@ -212,6 +212,59 @@ then everything is offline except the LLM script. It runs through
 PyTorch to install; the vectors match sentence-transformers' to six decimal
 places, which is where the tie-breaking above comes from.
 
+### Audit a labelled CSV
+
+Use `label_audit.py` to flag inconsistent labels in a UTF-8 CSV with `text` and
+`label` columns. For the offline audit, install scikit-learn if needed.
+
+```bash
+python -m pip install 'scikit-learn>=1.4,<2'
+python label_audit.py tickets.csv --output audit.json
+```
+
+The JSON report lists exact-text label conflicts first, then suggested labels ranked
+by weighted neighbour vote share. Each suggestion shows up to three supporting texts
+and their record numbers. Record 1 is the first data record after the header.
+Repeated copies of the same text cast one vote, and conflicting texts are excluded
+from the neighbour vote. Suggestions require support from at least two distinct
+texts. Vote share measures agreement among those neighbours.
+
+The default character TF-IDF audit works without an API key or model download.
+Use `--embedding minilm` with the project requirements installed to use the same
+local embedding model as the experiments above. The first MiniLM run may download
+model files. The audit leaves the source CSV untouched and requires a new output path.
+
+The [BANKING77 pilot](docs/banking77-pilot.md) shows what the default audit caught
+on 3,080 public examples after deliberately changing 308 labels. It includes the
+first 20 findings, their evidence, and instructions for reproducing the test.
+
+### Use the audit in Codex
+
+Clarity Engine exposes one read-only MCP tool, `audit_csv_labels`. From a checkout
+of this repo, install it in a Python environment, then register that Python
+interpreter with Codex. The setup below uses the included synthetic CSV.
+
+```bash
+python -m pip install .
+codex mcp add clarity-engine -- python -m clarity_engine_mcp --data-dir "/absolute/path/to/clarity-engine/examples"
+```
+
+Use the absolute path to your environment's Python if Codex launches with a different
+`PATH`. On Windows, for example, use `"C:\path\to\venv\Scripts\python.exe"` as the
+command and `"C:\path\to\clarity-engine\examples"` as the data directory. In a new
+Codex chat, ask Clarity Engine to audit `support-labels.csv` and show the record
+numbers and evidence for the first five findings.
+
+The tool accepts a relative `.csv` path inside the configured directory, up to 2 MiB
+and 5,000 records. Summary counts cover the full file, and `max_findings` controls
+the preview size from 1 to 25. Processing is local and uses TF-IDF. Findings include
+text excerpts and labels that the MCP client receives. Point the server at a folder
+containing only CSVs you intend to make available to that client. Use the CLI for an
+untruncated JSON report.
+
+The Docker image starts the same stdio tool with only the synthetic example inside
+its data directory. This gives listing reviewers a sample to try.
+
 ### Tests
 
 ```bash
