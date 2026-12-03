@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import os
 import sys
+from pathlib import Path
 
 import pytest
 from mcp import ClientSession, StdioServerParameters
@@ -75,3 +77,35 @@ def test_resolver_rejects_csv_symlink_that_leaves_data_directory(tmp_path):
 
     with pytest.raises(ToolError, match="inside"):
         resolve_csv(root, "outside.csv")
+
+
+def test_demo_audits_the_sample():
+    image = os.environ.get("CLARITY_MCP_TEST_IMAGE")
+    if image:
+        server = StdioServerParameters(
+            command="docker", args=["run", "--rm", "-i", "--network", "none", image],
+        )
+    else:
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        server = StdioServerParameters(
+            command=sys.executable,
+            args=["-B", "-m", "clarity_engine_mcp", "--data-dir", str(examples)],
+        )
+
+    async def run():
+        async with stdio_client(server) as (incoming, outgoing), ClientSession(
+            incoming, outgoing
+        ) as client:
+            await client.initialize()
+            result = await client.call_tool("audit_csv_labels", {"path": "support-labels.csv"})
+            assert not result.isError, result.content
+            report = result.structuredContent
+            assert report["input_records"] == 7
+            conflict, suggestion = report["findings"]
+            assert conflict["reason"] == "conflicting_labels"
+            assert [row["record"] for row in conflict["observations"]] == [1, 2]
+            assert suggestion["reason"] == "neighbor_disagreement"
+            assert suggestion["observations"][0]["record"] == 5
+            assert suggestion["suggested_label"] == "billing"
+
+    asyncio.run(run())

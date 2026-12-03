@@ -85,6 +85,21 @@ jobs:
       - run: pip install ruff
       - run: ruff check .
 
+  mcp-image:
+    name: MCP image smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "mcp>=1.27.2,<2" "pytest>=8"
+      - run: docker build --tag clarity-engine-mcp:ci .
+      - name: Audit the bundled example over stdio with networking disabled
+        env:
+          CLARITY_MCP_TEST_IMAGE: clarity-engine-mcp:ci
+        run: pytest -q tests/test_clarity_mcp.py::test_demo_audits_the_sample
+
   demos:
     name: the README's commands run
     runs-on: ubuntu-latest
